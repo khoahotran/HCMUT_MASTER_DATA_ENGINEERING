@@ -1,0 +1,96 @@
+name: kafka-clickhouse-setup
+
+services:
+  kafka:
+    image: apache/kafka:4.1.1
+    container_name: kafka_broker
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      - CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk
+      - KAFKA_PROCESS_ROLES=broker,controller
+      - KAFKA_NODE_ID=1
+      - KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092,EXTERNAL://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka_broker:9092,EXTERNAL://localhost:29092
+      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka_broker:9093
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
+      - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
+      - KAFKA_LOG_DIRS=/var/lib/kafka/data
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 9092 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - data_network
+
+  kafka-init:
+    image: apache/kafka:4.1.1
+    container_name: kafka_init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: 
+      - /bin/sh
+      - -c
+      - "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka_broker:9092 --create --if-not-exists --topic inventory_topic --partitions 1 --replication-factor 1 && echo 'Kafka topic inventory_topic ready'"
+    restart: "no"
+    networks:
+      - data_network
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8.15.35
+    container_name: clickhouse_db
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:                           
+      - CLICKHOUSE_DB=password              
+      - CLICKHOUSE_USER=password            
+      - CLICKHOUSE_PASSWORD=admin
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./clickhouse_init:/docker-entrypoint-initdb.d
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - data_network
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: kafka_ui
+    ports:
+      - "8080:8080"
+    environment:
+      - KAFKA_CLUSTERS_0_NAME=Local-KRaft
+      - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka_broker:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - data_network
+
+volumes:
+  kafka_data:
+  clickhouse_data:
+
+networks:
+  data_network:
+    driver: bridge
